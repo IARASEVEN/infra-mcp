@@ -8,6 +8,7 @@ Every method follows the same order: guardrails -> backend -> shape the output.
 Nothing reaches the API before the guardrails pass.
 """
 
+import copy
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -18,7 +19,7 @@ from pydantic import Field
 
 from infra_mcp.audit import AuditLogger
 from infra_mcp.guardrails import Guardrails
-from infra_mcp.redaction import redact_text
+from infra_mcp.redaction import MASK, SENSITIVE_KEY_RE, redact_text
 from infra_mcp.tools.k8s_client import K8sReader
 
 Clock = Callable[[], datetime]
@@ -91,6 +92,85 @@ def _deployment_summary(dep: dict[str, Any], now: datetime) -> dict[str, Any]:
     }
 
 
+MAX_EVENTS = 20
+_DROPPED_ANNOTATIONS = frozenset(
+    {
+        # Holds the full applied manifest, including any literal env values.
+        "kubectl.kubernetes.io/last-applied-configuration",
+    }
+)
+_CONTAINER_LISTS = ("initContainers", "containers", "ephemeralContainers")
+
+
+def _pod_spec_of(obj: dict[str, Any]) -> dict[str, Any] | None:
+    """The PodSpec inside a Pod or a workload (Deployment, Job, ...), if any."""
+    spec = obj.get("spec") or {}
+    if "containers" in spec:
+        return spec
+    return (spec.get("template") or {}).get("spec")
+
+
+def sanitize_object(obj: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Strip noise and secrets from an API object. Returns (object, redaction count).
+
+    - managedFields and last-applied-configuration are dropped (noise / a full
+      copy of the manifest).
+    - Annotation values with sensitive-looking keys are masked.
+    - Literal env values are masked *by position*, whatever they look like:
+      putting credentials in `env[].value` is a common anti-pattern and a regex
+      would miss many of them. References (valueFrom/envFrom) are kept, since
+      they show *where* config comes from without revealing it.
+    - command/args go through text redaction (catches --password=...).
+    """
+    obj = copy.deepcopy(obj)
+    redactions = 0
+
+    meta = obj.get("metadata") or {}
+    meta.pop("managedFields", None)
+    annotations = meta.get("annotations") or {}
+    for key in list(annotations):
+        if key in _DROPPED_ANNOTATIONS:
+            del annotations[key]
+        elif SENSITIVE_KEY_RE.search(key):
+            annotations[key] = MASK
+            redactions += 1
+
+    pod_spec = _pod_spec_of(obj)
+    if pod_spec:
+        for list_name in _CONTAINER_LISTS:
+            for container in pod_spec.get(list_name) or []:
+                for env in container.get("env") or []:
+                    if "value" in env:
+                        env["value"] = MASK
+                        redactions += 1
+                for field in ("command", "args"):
+                    if container.get(field):
+                        masked = [redact_text(arg) for arg in container[field]]
+                        container[field] = [text for text, _ in masked]
+                        redactions += sum(count for _, count in masked)
+
+    return {k: obj[k] for k in ("kind", "metadata", "spec", "status") if k in obj}, redactions
+
+
+def summarize_events(events: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
+    """Most recent events last, kubectl-describe style, capped at MAX_EVENTS."""
+
+    def last_seen(e: dict[str, Any]) -> str:
+        return e.get("lastTimestamp") or e.get("eventTime") or e.get("firstTimestamp") or ""
+
+    recent = sorted(events, key=last_seen)[-MAX_EVENTS:]
+    return [
+        {
+            "type": e.get("type"),
+            "reason": e.get("reason"),
+            "message": redact_text(e.get("message") or "")[0],
+            "count": e.get("count") or 1,
+            "last_seen": format_age(last_seen(e) or None, now),
+        }
+        for e in recent
+    ]
+
+
 class K8sTools:
     def __init__(self, reader: K8sReader, guard: Guardrails, clock: Clock | None = None) -> None:
         self._reader = reader
@@ -145,6 +225,23 @@ class K8sTools:
             "logs": text,
         }
 
+    def describe(self, namespace: str, kind: str, name: str) -> dict[str, Any]:
+        self._guard.require_namespace(namespace)
+        canonical_kind = self._guard.require_kind(kind)
+        self._guard.require_valid_name(name)
+
+        obj = self._reader.read(canonical_kind, namespace, name)
+        sanitized, redactions = sanitize_object(obj)
+        events = self._reader.list_events(namespace, canonical_kind, name)
+        return {
+            "kind": canonical_kind,
+            "namespace": namespace,
+            "name": name,
+            "redactions": redactions,
+            "object": sanitized,
+            "events": summarize_events(events, self._clock()),
+        }
+
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
 
@@ -182,3 +279,21 @@ def register_k8s_tools(server: MCPServer, k8s: K8sTools, audit: AuditLogger) -> 
         """Tail of a pod container's logs. Values that look like secrets (tokens, passwords,
         keys, credentials in URLs) are masked; 'redactions' counts how many."""
         return k8s.logs(namespace, pod, container, tail_lines, previous)
+
+    @server.tool(annotations=_READ_ONLY)
+    @audit.audited
+    def k8s_describe(
+        namespace: Namespace,
+        kind: Annotated[
+            str,
+            Field(
+                description="One of: pod, deployment, replicaset, statefulset, daemonset, "
+                "service, job (common aliases like 'deploy' or 'svc' work). "
+                "Secrets and ConfigMaps are never exposed."
+            ),
+        ],
+        name: Annotated[str, Field(description="Object name.")],
+    ) -> dict[str, Any]:
+        """Full spec and status of one object plus its recent events, like
+        `kubectl describe`. Literal env var values and secret-looking values are masked."""
+        return k8s.describe(namespace, kind, name)

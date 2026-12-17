@@ -10,6 +10,9 @@ import re
 
 MASK = "***"
 
+# Key names whose values should never be shown (args, annotations, labels...).
+SENSITIVE_KEY_RE = re.compile(r"pass|secret|token|key|credential|auth", re.IGNORECASE)
+
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # PEM private keys (multi-line).
     (

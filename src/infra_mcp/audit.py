@@ -22,7 +22,6 @@ import functools
 import inspect
 import json
 import os
-import re
 import threading
 import time
 from collections.abc import Callable
@@ -31,21 +30,20 @@ from pathlib import Path
 from typing import Any, ParamSpec, TypeVar
 
 from infra_mcp.errors import InfraMCPError
+from infra_mcp.redaction import MASK, SENSITIVE_KEY_RE
 
 P = ParamSpec("P")
 R = TypeVar("R")
 
-_SENSITIVE_KEY_RE = re.compile(r"pass|secret|token|key|credential|auth", re.IGNORECASE)
 _MAX_ARG_CHARS = 1000
-REDACTED = "***"
 
 
 def redact_args(args: dict[str, Any]) -> dict[str, Any]:
     """Mask values whose key looks sensitive; truncate long strings."""
     redacted: dict[str, Any] = {}
     for key, value in args.items():
-        if _SENSITIVE_KEY_RE.search(key):
-            redacted[key] = REDACTED
+        if SENSITIVE_KEY_RE.search(key):
+            redacted[key] = MASK
         elif isinstance(value, str) and len(value) > _MAX_ARG_CHARS:
             redacted[key] = f"{value[:_MAX_ARG_CHARS]}...<truncated {len(value)} chars>"
         else:
