@@ -105,7 +105,7 @@ _EXIT_CODES: dict[int, tuple[str, list[str]]] = {
         "Application error at startup (exit code 1): typically missing or invalid "
         "configuration, or a dependency (database, API) that isn't reachable.",
         [
-            "Read the crashed instance's logs: k8s_logs with previous=true.",
+            "Read the crash output in evidence.crash_logs (k8s_logs for more lines).",
             "Check the env vars and config the app expects (k8s_describe on the pod).",
         ],
     ),
@@ -150,7 +150,7 @@ def crash_loop(ctx: _ContainerCtx) -> Finding | None:
         exit_code,
         (
             f"The container keeps exiting (exit code {exit_code}).",
-            ["Read the crashed instance's logs: k8s_logs with previous=true."],
+            ["Read the crash output in evidence.crash_logs (k8s_logs for more lines)."],
         ),
     )
     evidence: dict[str, Any] = {
