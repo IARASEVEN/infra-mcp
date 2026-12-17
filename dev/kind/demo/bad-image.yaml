@@ -1,0 +1,19 @@
+# Broken on purpose: the tag doesn't exist -> ErrImagePull / ImagePullBackOff.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bad-image
+  namespace: demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: bad-image}
+  template:
+    metadata:
+      labels: {app: bad-image}
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.27-does-not-exist
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}

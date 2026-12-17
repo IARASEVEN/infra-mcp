@@ -1,0 +1,23 @@
+# Broken on purpose: allocates ~100MB with a 32Mi limit -> OOMKilled.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oom
+  namespace: demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: oom}
+  template:
+    metadata:
+      labels: {app: oom}
+    spec:
+      containers:
+        - name: worker
+          image: busybox:1.36
+          command: ["sh", "-c"]
+          # Command substitution keeps the whole string in the shell's memory.
+          args: ['echo "loading dataset"; data=$(head -c 100m /dev/zero | tr "\0" x); sleep 3600']
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 32Mi}

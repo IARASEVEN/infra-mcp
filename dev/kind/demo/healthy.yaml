@@ -1,0 +1,23 @@
+# Control case: a healthy workload k8s_diagnose should NOT flag.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: healthy
+  namespace: demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: healthy}
+  template:
+    metadata:
+      labels: {app: healthy}
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.27-alpine
+          env:
+            - name: LOG_LEVEL
+              value: info   # literal env values are masked by k8s_describe
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}

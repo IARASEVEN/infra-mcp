@@ -1,0 +1,28 @@
+# Broken on purpose: exits 1 at startup -> CrashLoopBackOff.
+# Its log also prints a credential to show log redaction in k8s_logs/k8s_diagnose.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: crashloop
+  namespace: demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: crashloop}
+  template:
+    metadata:
+      labels: {app: crashloop}
+    spec:
+      containers:
+        - name: api
+          image: busybox:1.36
+          command: ["sh", "-c"]
+          args:
+            - |
+              echo "starting api v1.4.2"
+              echo "connecting to postgres://api:SuperSecret123@db:5432/app"
+              echo "ERROR: DATABASE_URL not set" >&2
+              exit 1
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 32Mi}

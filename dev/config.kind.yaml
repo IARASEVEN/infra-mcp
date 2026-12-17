@@ -1,0 +1,7 @@
+# infra-mcp config for the local kind cluster (make cluster-up && make demo-broken).
+kubernetes:
+  context: kind-infra-mcp
+  allowed_namespaces:
+    - demo
+audit:
+  log_path: ./audit.log
