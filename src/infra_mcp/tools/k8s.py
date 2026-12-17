@@ -18,9 +18,11 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from infra_mcp.audit import AuditLogger
+from infra_mcp.errors import InfraMCPError
 from infra_mcp.guardrails import Guardrails
 from infra_mcp.redaction import MASK, SENSITIVE_KEY_RE, redact_text
 from infra_mcp.tools.k8s_client import K8sReader
+from infra_mcp.tools.k8s_diagnose_rules import diagnose_pod
 
 Clock = Callable[[], datetime]
 
@@ -93,6 +95,9 @@ def _deployment_summary(dep: dict[str, Any], now: datetime) -> dict[str, Any]:
 
 
 MAX_EVENTS = 20
+# Diagnose attaches a few log lines to crash findings; bounded to keep it fast.
+DIAGNOSE_LOG_LINES = 20
+DIAGNOSE_MAX_LOG_FETCHES = 5
 _DROPPED_ANNOTATIONS = frozenset(
     {
         # Holds the full applied manifest, including any literal env values.
@@ -242,6 +247,49 @@ class K8sTools:
             "events": summarize_events(events, self._clock()),
         }
 
+    def diagnose(self, namespace: str, pod: str | None = None) -> dict[str, Any]:
+        self._guard.require_namespace(namespace)
+        if pod is not None:
+            self._guard.require_valid_name(pod, "pod name")
+            pods = [self._reader.read("pod", namespace, pod)]
+        else:
+            pods = self._reader.list_pods(namespace)
+
+        events_by_pod: dict[str, list[dict[str, Any]]] = {}
+        for ev in self._reader.list_events(namespace, "pod", pod):
+            events_by_pod.setdefault(ev["involvedObject"]["name"], []).append(ev)
+
+        findings = []
+        for p in pods:
+            name = p["metadata"]["name"]
+            findings.extend(f.to_dict() for f in diagnose_pod(p, events_by_pod.get(name, [])))
+
+        self._attach_crash_logs(namespace, findings)
+        findings, truncated = self._guard.cap_items(findings)
+        affected = {f["pod"] for f in findings}
+        healthy = [p["metadata"]["name"] for p in pods if p["metadata"]["name"] not in affected]
+        return {
+            "namespace": namespace,
+            "pods_checked": len(pods),
+            "pods_with_findings": len(affected),
+            "healthy_pods": self._guard.cap_items(healthy)[0],
+            "findings": findings,
+            "truncated": truncated,
+            **({} if findings else {"message": "No known failure patterns detected."}),
+        }
+
+    def _attach_crash_logs(self, namespace: str, findings: list[dict[str, Any]]) -> None:
+        """Add the crashed instance's last log lines to crash findings (best effort)."""
+        crashes = [f for f in findings if f["problem"] in ("CrashLoopBackOff", "OOMKilled")]
+        for finding in crashes[:DIAGNOSE_MAX_LOG_FETCHES]:
+            try:
+                raw = self._reader.read_pod_log(
+                    namespace, finding["pod"], finding.get("container"), DIAGNOSE_LOG_LINES, True
+                )
+            except InfraMCPError:
+                continue  # logs may already be rotated; the finding stands on its own
+            finding["evidence"]["previous_logs"] = redact_text(raw)[0]
+
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
 
@@ -297,3 +345,17 @@ def register_k8s_tools(server: MCPServer, k8s: K8sTools, audit: AuditLogger) -> 
         """Full spec and status of one object plus its recent events, like
         `kubectl describe`. Literal env var values and secret-looking values are masked."""
         return k8s.describe(namespace, kind, name)
+
+    @server.tool(annotations=_READ_ONLY)
+    @audit.audited
+    def k8s_diagnose(
+        namespace: Namespace,
+        pod: Annotated[
+            str | None, Field(description="Limit to one pod; omit to scan the whole namespace.")
+        ] = None,
+    ) -> dict[str, Any]:
+        """Detect common pod failures and explain the probable cause: CrashLoopBackOff
+        (with exit-code interpretation and the crashed instance's logs), OOMKilled,
+        ImagePullBackOff/ErrImagePull, CreateContainerConfigError and unschedulable
+        Pending pods. Each finding includes the evidence it is based on and next steps."""
+        return k8s.diagnose(namespace, pod)
