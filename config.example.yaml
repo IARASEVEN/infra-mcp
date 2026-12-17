@@ -1,0 +1,17 @@
+# infra-mcp configuration. Copy to config.yaml and point INFRA_MCP_CONFIG at it.
+# Anything not listed here is denied.
+
+kubernetes:
+  # Kube context the server will use. Pinned on purpose: the server ignores
+  # your current kubectl context so an agent can't end up talking to prod.
+  context: kind-infra-mcp
+  # kubeconfig: ~/.kube/config    # optional, defaults to the standard lookup
+  allowed_namespaces:
+    - demo
+
+audit:
+  log_path: ./audit.log           # JSON Lines, one entry per tool call
+
+limits:
+  max_log_lines: 500              # upper bound for k8s_logs tail_lines
+  max_items: 100                  # max pods/deployments returned per call
