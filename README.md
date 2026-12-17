@@ -4,8 +4,9 @@ An [MCP](https://modelcontextprotocol.io) server that lets AI agents (Claude Des
 any MCP client) **inspect and troubleshoot infrastructure safely**. It's read-only by default,
 restricted to allowlisted scope, audited, and never returns secrets.
 
-> **Status: phase 1 (Kubernetes, read-only).** AWS, Terraform (plan → approve → apply) and
-> guarded Kubernetes writes are next; see the [roadmap](#roadmap).
+> **Status: phase 1 (Kubernetes, read-only) is complete** and validated end-to-end from the
+> MCP Inspector, Claude Desktop and Claude Code. **The following phases (AWS, Terraform,
+> guarded Kubernetes writes) are on hold**; see the [roadmap](#roadmap).
 
 ```text
 You:    Something's wrong in the demo namespace, what's going on?
@@ -196,7 +197,10 @@ tests/unit/  tests/integration/
 
 ## Roadmap
 
-1. ~~**Kubernetes read-only:** status, logs, describe, diagnose~~ ✅
+Phase 1 is done. Phases 2–5 are **on hold**: nothing below it is in progress.
+
+1. ~~**Kubernetes read-only:** status, logs, describe, diagnose~~ ✅ complete, validated
+   end-to-end with the MCP Inspector, Claude Desktop and Claude Code.
 2. **AWS read-only:** inventory (EC2, S3, RDS), security audit (public buckets, `0.0.0.0/0`
    security groups, IAM users without MFA), cost summary. Region and account allowlists.
 3. **Terraform:** `tf_plan` → human approval via MCP elicitation → `tf_apply(plan_id)`, plus
