@@ -48,7 +48,7 @@ def test_diagnose_namespace(config: Config) -> None:
     assert result["healthy_pods"] == ["web-1"]
     by_pod = {f["pod"]: f for f in result["findings"]}
     assert by_pod["api-1"]["problem"] == "CrashLoopBackOff"
-    assert by_pod["api-1"]["evidence"]["previous_logs"] == (
+    assert by_pod["api-1"]["evidence"]["crash_logs"] == (
         "boot\nERROR: DATABASE_URL not set, password=***"
     )
     # events are routed to the right pod
@@ -64,7 +64,29 @@ def test_diagnose_single_pod(config: Config) -> None:
 
 def test_missing_logs_do_not_break_diagnosis(config: Config) -> None:
     result = tools(config, FakeK8sReader(pods=[CRASHING])).diagnose("demo")
-    assert "previous_logs" not in result["findings"][0]["evidence"]
+    assert "crash_logs" not in result["findings"][0]["evidence"]
+
+
+def test_crash_logs_come_from_current_instance_while_terminated(config: Config) -> None:
+    still_terminated = pod(
+        "api-1",
+        container_statuses=[
+            {
+                "name": "app",
+                "restartCount": 5,
+                "state": {"terminated": {"exitCode": 1, "reason": "Error"}},
+            }
+        ],
+    )
+    reader = FakeK8sReader(
+        pods=[still_terminated],
+        logs={
+            ("api-1", False): "ERROR: boom",
+            ("api-1", True): "unable to retrieve container logs for containerd://abc",
+        },
+    )
+    result = tools(config, reader).diagnose("demo")
+    assert result["findings"][0]["evidence"]["crash_logs"] == "ERROR: boom"
 
 
 def test_all_healthy(config: Config) -> None:

@@ -59,6 +59,11 @@ class _ContainerCtx:
         return (self.status.get("state") or {}).get("terminated") or {}
 
     @property
+    def state_name(self) -> str | None:
+        """'waiting', 'running' or 'terminated'. Tells which log instance holds the crash."""
+        return next(iter(self.status.get("state") or {}), None)
+
+    @property
     def crash_termination(self) -> dict[str, Any] | None:
         """The termination that describes the ongoing crash loop, or None.
 
@@ -149,6 +154,7 @@ def crash_loop(ctx: _ContainerCtx) -> Finding | None:
         ),
     )
     evidence: dict[str, Any] = {
+        "container_state": ctx.state_name,
         "restart_count": ctx.status.get("restartCount", 0),
         "last_exit_code": exit_code,
         "last_termination_reason": last.get("reason"),
@@ -207,6 +213,7 @@ def oom_killed(ctx: _ContainerCtx) -> Finding | None:
             "For JVM/Node apps, make sure heap size is derived from the container limit.",
         ],
         evidence={
+            "container_state": ctx.state_name,
             "memory_limit": limit,
             "memory_request": (resources.get("requests") or {}).get("memory"),
             "restart_count": ctx.status.get("restartCount", 0),

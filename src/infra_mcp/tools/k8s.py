@@ -18,7 +18,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from infra_mcp.audit import AuditLogger
-from infra_mcp.errors import InfraMCPError
+from infra_mcp.errors import ErrorCode, InfraMCPError
 from infra_mcp.guardrails import Guardrails
 from infra_mcp.redaction import MASK, SENSITIVE_KEY_RE, redact_text
 from infra_mcp.tools.k8s_client import K8sReader
@@ -98,6 +98,9 @@ MAX_EVENTS = 20
 # Diagnose attaches a few log lines to crash findings; bounded to keep it fast.
 DIAGNOSE_LOG_LINES = 20
 DIAGNOSE_MAX_LOG_FETCHES = 5
+# The kubelet answers 200 OK with this text when a container instance's logs are
+# gone (e.g. previous=true but the crashed instance is still the current one).
+_KUBELET_NO_LOGS = "unable to retrieve container logs for "
 _DROPPED_ANNOTATIONS = frozenset(
     {
         # Holds the full applied manifest, including any literal env values.
@@ -219,6 +222,15 @@ class K8sTools:
         lines = self._guard.clamp_log_lines(tail_lines)
 
         raw = self._reader.read_pod_log(namespace, pod, container, lines, previous)
+        if raw.startswith(_KUBELET_NO_LOGS):
+            raise InfraMCPError(
+                ErrorCode.NOT_FOUND,
+                f"Logs of the {'previous' if previous else 'current'} container instance "
+                "are not available.",
+                hint=f"Retry with previous={str(not previous).lower()}. While a crash-looping "
+                "container is still 'terminated' (status Error), the crashed instance is the "
+                "current one.",
+            )
         text, redactions = redact_text(raw)
         return {
             "namespace": namespace,
@@ -279,16 +291,25 @@ class K8sTools:
         }
 
     def _attach_crash_logs(self, namespace: str, findings: list[dict[str, Any]]) -> None:
-        """Add the crashed instance's last log lines to crash findings (best effort)."""
+        """Add the crashed instance's last log lines to crash findings (best effort).
+
+        If the container is still `terminated`, the crashed instance is the current
+        one; once it's `waiting` to restart, the crash is in the previous instance.
+        """
         crashes = [f for f in findings if f["problem"] in ("CrashLoopBackOff", "OOMKilled")]
         for finding in crashes[:DIAGNOSE_MAX_LOG_FETCHES]:
+            previous = finding["evidence"].get("container_state") != "terminated"
             try:
-                raw = self._reader.read_pod_log(
-                    namespace, finding["pod"], finding.get("container"), DIAGNOSE_LOG_LINES, True
-                )
+                text = self.logs(
+                    namespace,
+                    finding["pod"],
+                    finding.get("container"),
+                    DIAGNOSE_LOG_LINES,
+                    previous,
+                )["logs"]
             except InfraMCPError:
-                continue  # logs may already be rotated; the finding stands on its own
-            finding["evidence"]["previous_logs"] = redact_text(raw)[0]
+                continue  # logs may already be gone; the finding stands on its own
+            finding["evidence"]["crash_logs"] = text
 
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
@@ -319,8 +340,9 @@ def register_k8s_tools(server: MCPServer, k8s: K8sTools, audit: AuditLogger) -> 
         previous: Annotated[
             bool,
             Field(
-                description="Logs of the previous, terminated container instance. "
-                "Use this for CrashLoopBackOff: the current instance has often logged nothing yet."
+                description="Logs of the previous container instance. Use it for a crash loop "
+                "whose container is waiting to restart (CrashLoopBackOff); if the container is "
+                "still terminated (status Error), the crash is in the current instance."
             ),
         ] = False,
     ) -> dict[str, Any]:

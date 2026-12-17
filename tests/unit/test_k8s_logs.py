@@ -54,3 +54,11 @@ def test_missing_pod_is_not_found(config: Config, reader: FakeK8sReader) -> None
     with pytest.raises(InfraMCPError) as info:
         K8sTools(reader, Guardrails(config)).logs("demo", "ghost")
     assert info.value.code == ErrorCode.NOT_FOUND
+
+
+def test_kubelet_missing_logs_message_becomes_not_found(config: Config) -> None:
+    reader = FakeK8sReader(logs={("api-1", True): "unable to retrieve container logs for x://y"})
+    with pytest.raises(InfraMCPError) as info:
+        K8sTools(reader, Guardrails(config)).logs("demo", "api-1", previous=True)
+    assert info.value.code == ErrorCode.NOT_FOUND
+    assert "previous=false" in (info.value.hint or "")
