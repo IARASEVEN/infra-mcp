@@ -58,6 +58,26 @@ class _ContainerCtx:
     def terminated(self) -> dict[str, Any]:
         return (self.status.get("state") or {}).get("terminated") or {}
 
+    @property
+    def crash_termination(self) -> dict[str, Any] | None:
+        """The termination that describes the ongoing crash loop, or None.
+
+        A crash-looping container shows up in two ways depending on the moment
+        (and Kubernetes version): `waiting: CrashLoopBackOff` with the crash in
+        `lastState`, or still `terminated` (kubectl shows "Error") during the
+        back-off. Whether a terminated container is "crashing" depends on the
+        pod's restartPolicy: exit 0 under OnFailure is a normal completion.
+        """
+        if self.waiting.get("reason") == "CrashLoopBackOff":
+            return self.last_terminated
+        terminated = self.terminated
+        if not terminated:
+            return None
+        policy = self.pod.get("spec", {}).get("restartPolicy") or "Always"
+        if policy == "Always" or (policy == "OnFailure" and terminated.get("exitCode") != 0):
+            return terminated
+        return None
+
 
 def _event_messages(events: list[Event], *reasons: str) -> list[str]:
     return [e.get("message", "") for e in events if e.get("reason") in reasons]
@@ -115,9 +135,9 @@ _EXIT_CODES: dict[int, tuple[str, list[str]]] = {
 
 
 def crash_loop(ctx: _ContainerCtx) -> Finding | None:
-    if ctx.waiting.get("reason") != "CrashLoopBackOff":
+    last = ctx.crash_termination
+    if last is None:
         return None
-    last = ctx.last_terminated
     if last.get("reason") == "OOMKilled":
         return None  # reported, more precisely, by the oom_killed rule
     exit_code = last.get("exitCode")
@@ -164,7 +184,7 @@ def oom_killed(ctx: _ContainerCtx) -> Finding | None:
         return None
     resources = ctx.spec.get("resources") or {}
     limit = (resources.get("limits") or {}).get("memory")
-    looping = ctx.waiting.get("reason") == "CrashLoopBackOff"
+    looping = ctx.crash_termination is not None
     if limit:
         cause = (
             f"The container exceeded its memory limit ({limit}) and was killed by the kernel "
@@ -284,7 +304,7 @@ CONTAINER_RULES: tuple[ContainerRule, ...] = (crash_loop, oom_killed, image_pull
 
 _SCHEDULING_CAUSES: list[tuple[re.Pattern[str], str, str]] = [
     (
-        re.compile(r"insufficient ([\w./-]+)", re.IGNORECASE),
+        re.compile(r"insufficient ([\w/-]+(?:\.[\w/-]+)*)", re.IGNORECASE),
         "No node has enough free {0} for the pod's requests.",
         "Lower the pod's resource requests or add/scale nodes with more capacity.",
     ),

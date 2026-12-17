@@ -56,6 +56,42 @@ def test_crash_loop_explains_exit_code(exit_code: int, keyword: str) -> None:
     assert finding.evidence["restart_count"] == 6
 
 
+def terminated_now(exit_code: int, reason: str, restart_policy: str | None = None) -> dict:
+    p = pod(
+        "api-1",
+        container_statuses=[
+            {
+                "name": "app",
+                "ready": False,
+                "restartCount": 4,
+                "state": {"terminated": {"exitCode": exit_code, "reason": reason}},
+                "lastState": {"terminated": {"exitCode": exit_code, "reason": reason}},
+            }
+        ],
+    )
+    if restart_policy:
+        p["spec"]["restartPolicy"] = restart_policy
+    return p
+
+
+def test_crash_loop_detected_while_still_terminated_during_backoff() -> None:
+    """Seen on a real kind cluster: during back-off the state stays `terminated`
+    (kubectl shows STATUS=Error) instead of `waiting: CrashLoopBackOff`."""
+    [finding] = diagnose_pod(terminated_now(1, "Error"), [])
+    assert finding.problem == "CrashLoopBackOff"
+    assert finding.evidence["last_exit_code"] == 1
+
+
+def test_completed_job_container_is_not_a_crash() -> None:
+    assert diagnose_pod(terminated_now(0, "Completed", "OnFailure"), []) == []
+    assert diagnose_pod(terminated_now(0, "Completed", "Never"), []) == []
+
+
+def test_failed_on_failure_container_is_a_crash() -> None:
+    [finding] = diagnose_pod(terminated_now(2, "Error", "OnFailure"), [])
+    assert finding.problem == "CrashLoopBackOff"
+
+
 def test_crash_loop_blames_failing_liveness_probe() -> None:
     events = [event("Pod", "api-1", "Unhealthy", "Liveness probe failed: HTTP 500")]
     [finding] = diagnose_pod(crashing(137), events)
@@ -151,7 +187,8 @@ def pending(message: str) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("message", "keyword"),
     [
-        ("0/1 nodes are available: 1 Insufficient cpu.", "enough free cpu"),
+        ("0/1 nodes are available: 1 Insufficient cpu.", "enough free cpu for"),
+        ("0/1 nodes are available: 1 Insufficient nvidia.com/gpu.", "free nvidia.com/gpu for"),
         ("0/3 nodes are available: 3 node(s) had untolerated taint {gpu: true}.", "taints"),
         (
             "0/2 nodes are available: 2 node(s) didn't match Pod's node affinity/selector.",
