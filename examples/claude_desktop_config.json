@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "infra-mcp": {
+      "command": "/opt/homebrew/bin/uv",
+      "args": ["--directory", "/absolute/path/to/infra-mcp", "run", "infra-mcp"],
+      "env": {
+        "INFRA_MCP_CONFIG": "/absolute/path/to/infra-mcp/dev/config.kind.yaml"
+      }
+    }
+  }
+}
