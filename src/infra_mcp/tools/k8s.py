@@ -18,6 +18,7 @@ from pydantic import Field
 
 from infra_mcp.audit import AuditLogger
 from infra_mcp.guardrails import Guardrails
+from infra_mcp.redaction import redact_text
 from infra_mcp.tools.k8s_client import K8sReader
 
 Clock = Callable[[], datetime]
@@ -118,6 +119,32 @@ class K8sTools:
             "truncated": deps_truncated or pods_truncated,
         }
 
+    def logs(
+        self,
+        namespace: str,
+        pod: str,
+        container: str | None = None,
+        tail_lines: int = 100,
+        previous: bool = False,
+    ) -> dict[str, Any]:
+        self._guard.require_namespace(namespace)
+        self._guard.require_valid_name(pod, "pod name")
+        if container is not None:
+            self._guard.require_valid_name(container, "container name")
+        lines = self._guard.clamp_log_lines(tail_lines)
+
+        raw = self._reader.read_pod_log(namespace, pod, container, lines, previous)
+        text, redactions = redact_text(raw)
+        return {
+            "namespace": namespace,
+            "pod": pod,
+            "container": container,
+            "previous": previous,
+            "tail_lines": lines,
+            "redactions": redactions,
+            "logs": text,
+        }
+
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
 
@@ -132,3 +159,26 @@ def register_k8s_tools(server: MCPServer, k8s: K8sTools, audit: AuditLogger) -> 
         readiness, restarts and the reason a pod is unhealthy, if any).
         Start here, then use k8s_diagnose on anything with a reason."""
         return k8s.status(namespace)
+
+    @server.tool(annotations=_READ_ONLY)
+    @audit.audited
+    def k8s_logs(
+        namespace: Namespace,
+        pod: Annotated[str, Field(description="Pod name, e.g. from k8s_status.")],
+        container: Annotated[
+            str | None, Field(description="Container name; required if the pod has several.")
+        ] = None,
+        tail_lines: Annotated[
+            int, Field(description="Lines from the end of the log (capped by server config).")
+        ] = 100,
+        previous: Annotated[
+            bool,
+            Field(
+                description="Logs of the previous, terminated container instance. "
+                "Use this for CrashLoopBackOff: the current instance has often logged nothing yet."
+            ),
+        ] = False,
+    ) -> dict[str, Any]:
+        """Tail of a pod container's logs. Values that look like secrets (tokens, passwords,
+        keys, credentials in URLs) are masked; 'redactions' counts how many."""
+        return k8s.logs(namespace, pod, container, tail_lines, previous)
