@@ -217,8 +217,7 @@ class K8sTools:
     ) -> dict[str, Any]:
         self._guard.require_namespace(namespace)
         self._guard.require_valid_name(pod, "pod name")
-        if container is not None:
-            self._guard.require_valid_name(container, "container name")
+        container = self._guard.optional_name(container, "container name")
         lines = self._guard.clamp_log_lines(tail_lines)
 
         raw = self._reader.read_pod_log(namespace, pod, container, lines, previous)
@@ -261,8 +260,8 @@ class K8sTools:
 
     def diagnose(self, namespace: str, pod: str | None = None) -> dict[str, Any]:
         self._guard.require_namespace(namespace)
+        pod = self._guard.optional_name(pod, "pod name")
         if pod is not None:
-            self._guard.require_valid_name(pod, "pod name")
             pods = [self._reader.read("pod", namespace, pod)]
         else:
             pods = self._reader.list_pods(namespace)

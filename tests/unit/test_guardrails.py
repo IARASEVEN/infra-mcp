@@ -70,3 +70,16 @@ def test_non_positive_log_lines_rejected(guard: Guardrails, value: int) -> None:
 def test_cap_items(guard: Guardrails) -> None:
     assert guard.cap_items([1, 2]) == ([1, 2], False)
     assert guard.cap_items([1, 2, 3, 4, 5]) == ([1, 2, 3], True)
+
+
+@pytest.mark.parametrize("value", [None, "", " ", "\t\n "])
+def test_blank_optional_name_is_omitted(value: str | None) -> None:
+    # The MCP Inspector sends "" for an optional field left empty.
+    assert Guardrails.optional_name(value) is None
+
+
+def test_optional_name_is_validated_when_given() -> None:
+    assert Guardrails.optional_name("api-1") == "api-1"
+    with pytest.raises(InfraMCPError) as info:
+        Guardrails.optional_name("A B")
+    assert info.value.code == ErrorCode.INVALID_ARGUMENT

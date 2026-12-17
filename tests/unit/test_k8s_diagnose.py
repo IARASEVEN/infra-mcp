@@ -101,3 +101,12 @@ def test_diagnose_denied_namespace(config: Config) -> None:
         tools(config, reader).diagnose("kube-system")
     assert info.value.code == ErrorCode.NAMESPACE_NOT_ALLOWED
     assert reader.calls == []
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_pod_scans_whole_namespace(config: Config, blank: str) -> None:
+    """Regression: the MCP Inspector sends "pod": "" when the field is left empty."""
+    reader = FakeK8sReader(pods=[pod("web-1"), CRASHING])
+    result = tools(config, reader).diagnose("demo", pod=blank)
+    assert result["pods_checked"] == 2
+    assert ("list_pods", ("demo",)) in reader.calls

@@ -62,3 +62,13 @@ def test_kubelet_missing_logs_message_becomes_not_found(config: Config) -> None:
         K8sTools(reader, Guardrails(config)).logs("demo", "api-1", previous=True)
     assert info.value.code == ErrorCode.NOT_FOUND
     assert "previous=false" in (info.value.hint or "")
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_container_means_default_container(
+    config: Config, reader: FakeK8sReader, blank: str
+) -> None:
+    """Regression: a blank optional container is treated as omitted, not rejected."""
+    result = K8sTools(reader, Guardrails(config)).logs("demo", "api-1", container=blank)
+    assert result["container"] is None
+    assert reader.calls[-1][1][2] is None  # the API was called without a container

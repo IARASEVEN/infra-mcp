@@ -68,6 +68,17 @@ class Guardrails:
         return name
 
     @staticmethod
+    def optional_name(value: str | None, what: str = "name") -> str | None:
+        """Validate an optional name, treating '' and whitespace-only as omitted.
+
+        Some clients (e.g. the MCP Inspector) send an empty string for an optional
+        field the user left blank instead of leaving it out.
+        """
+        if value is None or not value.strip():
+            return None
+        return Guardrails.require_valid_name(value, what)
+
+    @staticmethod
     def require_kind(kind: str) -> str:
         """Normalize a kind alias (e.g. 'deploy') and check it may be described."""
         normalized = kind.strip().lower()
